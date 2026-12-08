@@ -8,7 +8,5 @@
 3. "적요·계정 복사"를 눌러 영림원에 붙여넣거나, 엑셀로 내려받아 올립니다.
 
 ## 구조
-- `app.template.html`: 화면과 매칭 로직
-- `data/seed.json`: 기본 학습 데이터 (지난 처리 내역)
-- `build.py`: 위 두 파일을 합쳐 `index.html`을 만듭니다 (`python3 build.py`)
+- `index.html`: 화면과 매칭 로직 전부 (이 파일 하나만 나눠주면 됩니다)
 - `docs/matching-rules.md`: 데이터 분석 결과
