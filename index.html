@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>법인카드 적요·비용계정 매칭</title>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+  :root { --bg:#f7f7f5; --fg:#1d1d1b; --muted:#6b6b66; --line:#e2e1dc; --hi:#0f62fe;
+          --ok:#e7f4ea; --okb:#2e7d32; --mid:#fff6dc; --midb:#a66a00; --no:#fdecea; --nob:#c62828; --skip:#eeeeec; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:20px 28px 12px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  header p { margin:0; color:var(--muted); }
+  main { padding:0 28px 40px; }
+  .steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin:12px 0 16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:14px; margin:0 0 8px; }
+  .drop { border:2px dashed var(--line); border-radius:8px; padding:18px; text-align:center; color:var(--muted); cursor:pointer; }
+  .drop.over { border-color:var(--hi); color:var(--hi); }
+  textarea { width:100%; height:70px; font:12px monospace; border:1px solid var(--line); border-radius:6px; padding:6px; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button.primary { background:var(--hi); color:#fff; border-color:var(--hi); }
+  button:disabled { opacity:.5; cursor:default; }
+  .summary { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:8px 0 12px; }
+  .pill { padding:3px 10px; border-radius:999px; font-size:13px; }
+  .p-ok { background:var(--ok); color:var(--okb); } .p-mid { background:var(--mid); color:var(--midb); }
+  .p-no { background:var(--no); color:var(--nob); } .p-skip { background:var(--skip); color:var(--muted); }
+  .spacer { flex:1; }
+  table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  th { background:#fafaf8; font-weight:600; font-size:12px; color:var(--muted); position:sticky; top:0; }
+  td:nth-child(2), td:nth-child(3) { white-space:nowrap; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  tr.ok td:first-child { box-shadow:inset 4px 0 var(--okb); }
+  tr.mid { background:var(--mid); } tr.mid td:first-child { box-shadow:inset 4px 0 var(--midb); }
+  tr.no { background:var(--no); } tr.no td:first-child { box-shadow:inset 4px 0 var(--nob); }
+  tr.skip { color:var(--muted); background:var(--skip); }
+  select, input.memo { font:inherit; width:100%; border:1px solid var(--line); border-radius:5px; padding:4px 6px; background:#fff; }
+  select { min-width:190px; }
+  input.memo { min-width:220px; }
+  .why { font-size:12px; color:var(--muted); }
+  .merchant { max-width:260px; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1d1d1b; color:#fff; padding:8px 16px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  .toast.show { opacity:1; }
+  details { margin-top:16px; } summary { cursor:pointer; color:var(--muted); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>법인카드 적요·비용계정 매칭</h1>
+  <p>영림원에 뜬 카드 사용내역을 넣으면, 지난 처리 내역을 학습해 <b>비용계정</b>과 <b>적요</b>를 채워줍니다. 데이터는 이 브라우저 밖으로 나가지 않습니다.</p>
+</header>
+<main>
+  <div class="steps">
+    <div class="card">
+      <h2>1. 내역 넣기</h2>
+      <div class="drop" id="drop">영림원에서 내려받은 엑셀을 여기로 끌어다 놓기<br><small>또는 클릭해서 선택</small></div>
+      <input type="file" id="file" accept=".xlsx,.xls,.csv" class="hidden">
+    </div>
+    <div class="card">
+      <h2>또는 영림원 화면에서 복사해 붙여넣기</h2>
+      <textarea id="paste" placeholder="영림원 그리드에서 제목줄 포함으로 전체 선택 → Ctrl+C → 여기에 Ctrl+V"></textarea>
+      <div style="margin-top:6px"><button id="pasteBtn">붙여넣은 내용 불러오기</button></div>
+    </div>
+    <div class="card">
+      <h2>학습 상태</h2>
+      <div id="learnInfo" class="why"></div>
+      <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap">
+        <button id="resetBtn">내가 저장한 규칙 초기화</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="result" class="hidden">
+    <div class="summary" id="summary"></div>
+    <table>
+      <thead><tr>
+        <th>#</th><th>승인일</th><th>시간</th><th>가맹점명</th><th style="text-align:right">승인금액</th>
+        <th>비용계정</th><th>적요</th><th>근거</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <details>
+    <summary>사용 방법</summary>
+    <ol>
+      <li>영림원 법인카드 화면에서 내역을 조회해 엑셀로 내려받거나, 그리드를 복사합니다. 이미 처리된 지난 달 내역도 같이 넣으면 그만큼 더 학습합니다.</li>
+      <li><b style="color:var(--okb)">초록</b>은 그대로 써도 되는 건, <b style="color:var(--midb)">노랑</b>은 확인이 필요한 건, <b style="color:var(--nob)">빨강</b>은 처음 보는 가맹점입니다.</li>
+      <li>고친 내용은 이 브라우저에 규칙으로 저장되어 다음 달부터 자동으로 채워집니다.</li>
+      <li>"적요·계정 복사"를 누르고 영림원 그리드의 첫 행 비용계정 칸에 붙여넣거나, 엑셀로 내려받아 업로드합니다.</li>
+    </ol>
+  </details>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+// 지난 처리 내역 (가맹점명, 승인일, 승인시간, 비용계정, 적요) — 시드 학습 데이터
+const SEED = [["우아한형제들 주식회사우아）", "2026-04-07", "20:25", "(판매)복리후생비_식비", "4월 야근 식대_최진원,조윤주"], ["티머니 개인택시_0", "2026-04-08", "00:32", "(판매)여비교통비_일반 교통비", "4월 야근 택시비"], ["NICE_통신판매 나이스정보통신1", "2026-04-09", "11:17", "(판매)지급수수료_일반", "4월 GPT 결제_조윤주"], ["카카오T일반택시_0", "2026-04-10", "19:34", "(판매)복리후생비_팀운영비(교통)", "4월 회식 택시비"], ["카카오T일반택시_0", "2026-04-11", "00:04", "(판매)복리후생비_팀운영비(교통)", "4월 회식 택시비"], ["카카오T일반택시(법인)_4", "2026-04-11", "00:04", "(판매)여비교통비_일반 교통비", "4월 야근 택시비"], ["MAILMETEOR", "2026-04-11", "23:14", "(판매)지급수수료_일반", "4월 대량 메일 서비스 플랫폼"], ["우아한형제들 주식회사우아）", "2026-04-14", "19:18", "(판매)복리후생비_식비", "4월 야근 식대_최진원,조윤주,류지아"], ["카카오T일반택시_0", "2026-04-15", "01:43", "(판매)여비교통비_일반 교통비", "4월 야근 택시비"], ["카카오T일반택시(법인)_4", "2026-04-16", "12:32", "(판매)여비교통비_일반 교통비", "4월 외근 택시비 (틱톡샵 크리에이터 clarahyee 방문)"], ["(주)우아한형제들 주식회사 우아 1", "2026-04-16", "19:54", "(판매)복리후생비_식비", "4월 야근 식대_최진원"], ["카카오T일반택시_0", "2026-04-16", "15:47", "(판매)여비교통비_일반 교통비", "4월 외근 택시비 (틱톡샵 크리에이터 clarahyee 방문)"], ["카카오T일반택시(법인)_4", "2026-04-16", "14:03", "(판매)여비교통비_일반 교통비", "4월 외근 택시비 (틱톡샵 크리에이터 clarahyee 방문)"], ["카카오T일반택시_0", "2026-04-16", "14:03", "(판매)여비교통비_일반 교통비", "4월 외근 택시비 (틱톡샵 크리에이터 clarahyee 방문)"], ["CRUVA", "2026-04-16", "13:06", "(판매)지급수수료_일반", "4월 틱톡샵 Outreach 툴 구독료"], ["카카오T일반택시(법인)_4", "2026-04-17", "00:02", "(판매)여비교통비_일반 교통비", "4월 야근 택시비"], ["(주)우아한형제들 신용카드(알뜰배달)", "2026-04-17", "22:47", "(판매)복리후생비_식비", "4월 야근 식대_최진원"], ["카카오T일반택시_0", "2026-04-21", "23:52", "(판매)여비교통비_일반 교통비", "4월 야근 택시비"], ["CapCut", "2026-04-23", "16:07", "(판매)지급수수료_일반", "4월 영상편집 캡컷 구독료"], ["카카오T일반택시(법인)_4", "2026-04-24", "01:47", "(판매)여비교통비_일반 교통비", "4월 야근 택시비"], ["우아한형제들 주식회사우아）", "2026-04-24", "22:27", "(판매)복리후생비_식비", "4월 야근 식대_최진원"], ["(주)우아한형제들 주식회사 우아 1", "2026-04-28", "19:07", "(판매)복리후생비_식비", "4월 야근 식대_최진원"], ["우아한형제들 주식회사우아）", "2026-04-30", "21:22", "(판매)복리후생비_식비", "4월 야근 식대_최진원"], ["카카오T일반택시_0", "2026-05-08", "00:30", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["(주)우아한형제들 신용카드(배달의민족)", "2026-05-08", "20:06", "(판매)복리후생비_식비", "야근 식대 (최진원, 이나연)"], ["카카오T일반택시(법인)_4", "2026-05-09", "00:04", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["NICE_통신판매 나이스정보통신1", "2026-05-09", "12:18", "(판매)지급수수료_일반", "AI 툴 사용 (오윤서)"], ["우아한형제들 주식회사우아）", "2026-05-11", "21:02", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["MAILMETEOR", "2026-05-12", "00:16", "(판매)지급수수료_일반", "대량 이메일 발송 서비스"], ["카카오T일반택시_0", "2026-05-12", "23:47", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-05-12", "20:13", "(판매)복리후생비_식비", "야근 식대 (최진원, 이나연)"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-05-14", "21:03", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["OPENAI *CHATGPT SUBSCR", "2026-05-15", "19:52", "(판매)지급수수료_일반", "AI 툴 사용 (이나연)"], ["우아한형제들 주식회사우아）", "2026-05-15", "20:00", "(판매)복리후생비_식비", "야근 식대 (권수빈, 이나연)"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-05-15", "18:44", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시_0", "2026-05-16", "00:02", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["CRUVA", "2026-05-18", "11:09", "(판매)지급수수료_일반", "틱톡샵 툴(CRUVA)"], ["우아한형제들 주식회사우아）", "2026-05-18", "21:55", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-05-18", "21:34", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-05-19", "20:16", "(판매)복리후생비_식비", "야근 식대"], ["우아한형제들 주식회사우아）", "2026-05-20", "21:30", "(판매)복리후생비_식비", "야근 식대"], ["우아한형제들 주식회사우아）", "2026-05-21", "22:03", "(판매)복리후생비_식비", "야근 식대"], ["CapCut", "2026-05-23", "16:51", "(판매)지급수수료_일반", "틱톡샵 영상 편집 툴 (CAPCUT)"], ["CLIPTO MONTHLY MAY#4", "2026-05-25", "19:59", "(판매)지급수수료_일반", "틱톡샵 영상 스크립트 추출 툴 (CLIPTO)"], ["CLAUDE.AI SUBSCRIPTION", "2026-05-26", "23:41", "(판매)지급수수료_일반", "AI 툴 사용 (해외2본부 팀 전체)"], ["티머니택시(법인)_4", "2026-05-26", "22:10", "(판매)여비교통비_일반 교통비", "인플루언서 의전 이동"], ["카카오T일반택시(법인)_4", "2026-05-26", "22:09", "(판매)여비교통비_일반 교통비", "야근 교통비 (김도현)"], ["카카오T일반택시(법인)_4", "2026-05-26", "22:09", "(판매)여비교통비_일반 교통비", "야근 교통비 (김도현)"], ["카카오T일반택시_0", "2026-05-26", "21:53", "(판매)여비교통비_일반 교통비", "야근 교통비 (최진원)"], ["카카오T일반택시(법인)_4", "2026-05-26", "21:53", "(판매)여비교통비_일반 교통비", "야근 교통비 (최진원)"], ["카카오T일반택시(법인)_4", "2026-05-26", "18:40", "(판매)여비교통비_일반 교통비", "인플루언서 의전 이동"], ["카카오T일반택시(법인)_4", "2026-05-26", "18:40", "(판매)여비교통비_일반 교통비", "인플루언서 의전 이동"], ["(주)우아한형제들 신용카드(배민오더)", "2026-05-27", "22:11", "(판매)복리후생비_식비", "야근 식대"], ["신전떡볶이 신촌점", "2026-05-27", "20:38", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["KALODATA", "2026-05-28", "13:35", "(판매)지급수수료_일반", "틱톡샵 데이터 분석 툴 (KALODATA)"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-06-10", "20:44", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["SURFSHARK* SURFSHARK.", "2026-06-11", "16:46", "(판매)지급수수료_일반", "틱톡샵 VPN 구독"], ["MAILMETEOR", "2026-06-12", "00:17", "(판매)지급수수료_일반", "틱톡샵 이메일 발송 툴 구독"], ["KALODATA", "2026-06-12", "15:53", "(판매)지급수수료_일반", "틱톡샵 분석 툴 구독 (김도현)"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-06-12", "19:47", "(판매)복리후생비_식비", "야근 식대 (최진원)"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-06-12", "19:51", "(판매)복리후생비_식비", "야근 식대 (김도현,이지명)"], ["티머니택시(법인)_4", "2026-06-13", "00:15", "(판매)여비교통비_일반 교통비", "야근 교통비 (최진원)"], ["카카오T일반택시_0", "2026-06-13", "00:09", "(판매)여비교통비_일반 교통비", "야근 교통비 (김도현)"], ["OPENAI *CHATGPT SUBSCR", "2026-06-15", "19:52", "(판매)지급수수료_일반", "AI 툴 구독 (김도현)"], ["KALODATA", "2026-06-15", "18:02", "(판매)지급수수료_일반", "틱톡샵 분석 툴 구독 (김민주)"], ["슬로우캘리 (공덕점)", "2026-06-15", "20:10", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["CRUVA", "2026-06-16", "13:08", "(판매)지급수수료_일반", "틱톡샵 분석 툴 구독 (미국,독일,영국)"], ["(주)우아한형제들 (주)우아한형제1", "2026-06-16", "23:09", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["우아한형제들 주식회사우아）", "2026-06-16", "20:46", "(판매)복리후생비_식비", "야근 식대 (김도현,이지명)"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-06-19", "23:54", "(판매)복리후생비_식비", "야근 식대 (최진원)"], ["우버택시_0", "2026-06-20", "00:09", "(판매)여비교통비_일반 교통비", "야근 교통비 (최진원)"], ["우아한형제들 주식회사우아）", "2026-06-22", "22:37", "(판매)복리후생비_식비", "야근 식대 (최진원)"], ["구글클라우드코리아 구글클라우드코리아 ", "2026-06-22", "15:20", "(판매)지급수수료_일반", "틱톡샵 분석 웹사이트 크레딧"], ["(주)우아한형제들 주식회사 우아 1", "2026-06-22", "19:47", "(판매)복리후생비_식비", "야근 식대 (김도현,이지명)"], ["CapCut", "2026-06-23", "16:41", "(판매)지급수수료_일반", "틱톡샵 영상 편집 툴"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-06-24", "22:40", "(판매)복리후생비_식비", "야근 식대 (최진원)"], ["CLIPTO MONTHLY JUN#4", "2026-06-25", "19:58", "(판매)지급수수료_일반", "틱톡샵 영상 언어 분석 툴"], ["(주)우아한형제들 주식회사 우아 1", "2026-06-25", "22:08", "(판매)복리후생비_식비", "야근 식대 (최진원)"], ["(주)우아한형제들 주식회사 우아 1", "2026-06-25", "20:56", "(판매)복리후생비_식비", "야근 식대 (김도현)"], ["KALODATA", "2026-06-26", "19:33", "(판매)지급수수료_일반", "틱톡샵 분석 툴 구독 사용자 추가 (최진원)"], ["(주)우아한형제들 (주)우아한형제1", "2026-06-26", "22:27", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["ANTHROPIC* CLAUDE SUB", "2026-06-27", "00:42", "(판매)지급수수료_일반", "해외2본부 클로드 구독료"], ["KALODATA", "2026-06-27", "14:36", "(판매)지급수수료_일반", "틱톡샵 분석 툴 구독 사용자 추가 (이나연)"], ["APIFY* SUBSCRIPTION", "2026-06-29", "15:10", "(판매)지급수수료_일반", "틱톡샵 분석 웹사이트 크레딧"], ["KALODATA", "2026-06-29", "11:25", "(판매)지급수수료_일반", "틱톡샵 분석 툴 구독 사용자 추가 (현다은)"], ["(주)우아한형제들 (주)우아한형제1", "2026-06-30", "00:43", "(판매)복리후생비_식비", "야근 식대 (이나연)"], ["(주)우아한형제들 주식회사 우아 1", "2026-07-01", "22:38", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시_0", "2026-07-01", "23:31", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-07-01", "20:31", "(판매)복리후생비_식비", "야근 식대"], ["NOTION LABS, INC.", "2026-07-02", "20:17", "(판매)지급수수료_일반", "팀 노션 서비스 구독비용"], ["육회란 연어다", "2026-07-02", "22:36", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-07-02", "22:19", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시(법인)_4", "2026-07-06", "23:46", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-07-06", "23:46", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["(주)우아한형제들 주식회사 우아 1", "2026-07-06", "22:45", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-07-07", "20:33", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-07-07", "21:27", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-07-07", "20:28", "(판매)복리후생비_식비", "야근 식대"], ["갈스시", "2026-07-08", "20:15", "(판매)복리후생비_식비", "야근 식대 3인(최진원, 김도현, 이지명)"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-07-08", "20:29", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시(법인)_4", "2026-07-09", "01:11", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["(주)우아한형제들 주식회사 우아 1", "2026-07-10", "20:46", "(판매)복리후생비_식비", "야근 식대 (최진원, 김도현)"], ["카카오T일반택시(법인)_4", "2026-07-10", "23:57", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-07-10", "23:57", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["MAILMETEOR", "2026-07-12", "00:15", "(판매)지급수수료_일반", "틱톡샵 팀 메일 서비스 구독비용"], ["우아한형제들 주식회사우아）", "2026-07-13", "19:49", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시(법인)_4", "2026-07-14", "00:28", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-07-14", "00:28", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["우아한형제들 주식회사우아）", "2026-07-15", "20:55", "(판매)복리후생비_식비", "야근 식대"], ["OPENAI *CHATGPT SUBSCR", "2026-07-15", "19:53", "(판매)지급수수료_일반", "GPT 구독비"], ["카카오T일반택시_0", "2026-07-15", "23:27", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["VERCEL INC.", "2026-07-16", "02:57", "(판매)지급수수료_일반", "틱톡샵 팀 분석 서비스 구독비용"], ["(주)우아한형제들 신용카드(배민오더)", "2026-07-16", "22:47", "(판매)복리후생비_식비", "야근 식대"], ["CRUVA", "2026-07-16", "15:44", "(판매)지급수수료_일반", "틱톡샵 미국, 영국, 독일 CRUVA 구독비용"], ["KALODATA", "2026-07-21", "11:35", "(판매)지급수수료_일반", "틱톡샵 미국, 영국, 독일 KALODATA 구독비용 (베트남 인원)"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-07-21", "19:53", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시_0", "2026-07-22", "02:14", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-07-22", "02:14", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["CapCut", "2026-07-23", "16:25", "(판매)지급수수료_일반", "틱톡샵 미국, 영국, 독일 캡컷 구독비용"], ["그린워크", "2026-07-23", "20:03", "(판매)지급수수료_일반", "틱톡샵 줌 미팅 장소대여 비용"], ["카카오T일반택시(법인)_4", "2026-07-23", "17:22", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시_0", "2026-07-23", "17:22", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["CLIPTO MONTHLY JUL#4", "2026-07-25", "19:59", "(판매)지급수수료_일반", "틱톡샵 미국 클립토 비용"], ["KALODATA", "2026-07-27", "09:31", "(판매)지급수수료_일반", "틱톡샵 미국, 영국, 독일 KALODATA 구독비용 (베트남 인원)"], ["ANTHROPIC* CLAUDE SUB", "2026-07-27", "00:42", "(판매)지급수수료_일반", "해외2본부 클로드 비용"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-07-28", "18:38", "(판매)복리후생비_식비", "야근 식대"], ["APIFY* INV#20260729010", "2026-07-29", "09:03", "(판매)지급수수료_일반", "틱톡샵 팀 분석 서비스 구독비용"], ["카카오T일반택시_0", "2026-07-29", "00:58", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-07-29", "00:58", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시_0", "2026-07-29", "14:51", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["KALODATA", "2026-07-30", "21:23", "(판매)지급수수료_일반", "틱톡샵 미국, 영국, 독일 KALODATA 구독비용 (베트남 인원)"], ["(주)우아한형제들 주식회사 우아 1", "2026-07-30", "20:08", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 (주)우아한형제1", "2026-07-31", "22:11", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시_0", "2026-07-31", "00:09", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["NOTION LABS, INC.", "2026-08-02", "21:18", "(판매)지급수수료_일반", "틱톡샵 노션"], ["구글클라우드코리아 구글클라우드코리아 ", "2026-08-02", "02:00", "(판매)지급수수료_일반", "틱톡샵 웹사이트 개발"], ["KALODATA", "2026-08-03", "10:50", "(판매)지급수수료_일반", "틱톡샵 US, UK 툴 (Kalodata)"], ["KALODATA", "2026-08-04", "23:49", "(판매)지급수수료_일반", "틱톡샵 US, UK 툴 (Kalodata)"], ["SURGIFY INC", "2026-08-04", "10:46", "(판매)광고선전비_브랜딩", "틱톡샵 챌린지 비용 지급"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-08-04", "20:10", "(판매)복리후생비_식비", "야근 식대"], ["MAILMETEOR", "2026-08-05", "16:38", "(판매)지급수수료_일반", "틱톡샵 메일 대량 리치아웃 툴"], ["카카오T일반택시(법인)_4", "2026-08-05", "00:35", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["카카오T일반택시_0", "2026-08-05", "00:35", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["우아한형제들 주식회사우아）", "2026-08-07", "22:48", "(판매)복리후생비_식비", "야근 식대"], ["KALODATA", "2026-08-10", "10:29", "(판매)지급수수료_일반", "틱톡샵 US, UK 툴 (Kalodata)"], ["우아한형제들 주식회사우아）", "2026-08-11", "19:50", "(판매)복리후생비_식비", "야근 식대"], ["백채사당점", "2026-08-12", "22:38", "(판매)복리후생비_식비", "야근 식대"], ["CANVA* I04971-12515344", "2026-08-12", "13:48", "(판매)지급수수료_일반", "틱톡샵 가이드 편집 툴 (Canva)"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-08-12", "20:49", "(판매)복리후생비_식비", "이지명 매니저 야근 식대"], ["MAILMETEOR", "2026-08-13", "10:47", "(판매)지급수수료_일반", "틱톡샵 메일 대량 리치아웃 툴"], ["카카오T일반택시(법인)_4", "2026-08-13", "23:48", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["카카오T일반택시_0", "2026-08-13", "23:48", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["(주)우아한형제들 주식회사 우아 1", "2026-08-13", "20:02", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-08-14", "21:25", "(판매)복리후생비_식비", "야근 식대"], ["OPENAI *CHATGPT SUBSCR", "2026-08-15", "19:52", "(판매)지급수수료_일반", "GPT"], ["VERCEL INC.", "2026-08-16", "05:28", "(판매)지급수수료_일반", "틱톡샵 웹사이트 개발 (Vercel)"], ["CRUVA", "2026-08-16", "13:06", "(판매)지급수수료_일반", "틱톡샵 크리에이터 관리 툴 (Cruva)"], ["KALODATA", "2026-08-17", "17:11", "(판매)지급수수료_일반", "틱톡샵 US, UK 툴 (Kalodata)"], ["ANTHROPIC", "2026-08-18", "22:06", "(판매)지급수수료_일반", "해외2본부 AI 툴 (Cluade)"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-08-18", "19:52", "(판매)복리후생비_식비", "야근 식대"], ["티머니택시(법인)_4", "2026-08-18", "23:40", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["SURGIFY INC", "2026-08-19", "11:08", "(판매)광고선전비_브랜딩", "틱톡샵 챌린지 비용 지급"], ["카카오T일반택시_0", "2026-08-19", "00:14", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["우아한형제들 주식회사우아）", "2026-08-20", "02:08", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 (주)우아한형제1", "2026-08-21", "22:17", "(판매)복리후생비_식비", "야근 식대"], ["ANTHROPIC* CLAUDE SUB", "2026-08-24", "20:41", "(판매)지급수수료_일반", "해외2본부 AI 툴 (Cluade)"], ["우아한형제들 주식회사우아）", "2026-08-24", "20:13", "(판매)복리후생비_식비", "야근 식대"], ["EUKAAI CORPORATION", "2026-08-25", "16:57", "(판매)지급수수료_일반", "틱톡샵 챌린지 툴 (EUKA)"], ["OPENAI *CHATGPT SUBSCR", "2026-08-25", "16:22", "(판매)지급수수료_일반", "김민주 매니저 AI 툴 (GPT)"], ["CLIPTO MONTHLY AUG#4", "2026-08-25", "19:59", "(판매)지급수수료_일반", "틱톡샵 번역 툴 (CLIPTO)"], ["카카오T일반택시(법인)_4", "2026-08-25", "00:44", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["카카오T일반택시_0", "2026-08-25", "00:44", "(판매)여비교통비_일반 교통비", "야근 택시비"], ["APIFY* INV#20260829043", "2026-08-29", "09:12", "(판매)지급수수료_일반", "틱톡샵 웹사이트 개발 (APIFY)"], ["카카오T일반택시(법인)_4", "2026-09-01", "23:56", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-01", "23:56", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["우아한형제들 주식회사우아）", "2026-09-01", "20:07", "(판매)복리후생비_식비", "야근 식대"], ["구글클라우드코리아 구글클라우드코리아 ", "2026-09-02", "03:46", "(판매)지급수수료_일반", "틱톡 영상 분석기 웹사이트 서버 비용"], ["카카오T일반택시(법인)_4", "2026-09-08", "23:57", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-08", "23:57", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["우아한형제들 주식회사우아）", "2026-09-09", "20:13", "(판매)복리후생비_식비", "야근 식대"], ["OPENAI *CHATGPT SUBSCR", "2026-09-15", "19:52", "(판매)지급수수료_일반", "김민주 매니저 AI 툴 구독"], ["카카오T일반택시_0", "2026-09-15", "23:20", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-15", "23:20", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["CANVA* I05002-8705859", "2026-09-16", "14:17", "(판매)지급수수료_일반", "커머스 1팀 캔바 구독"], ["(주)우아한형제들 (주)우아한형제1", "2026-09-16", "02:08", "(판매)복리후생비_식비", "야근 식대"], ["(주)우아한형제들 신용카드(알뜰배달_배민클럽)", "2026-09-16", "19:46", "(판매)복리후생비_식비", "야근 식대"], ["CRUVA", "2026-09-16", "13:06", "(판매)지급수수료_일반", "커머스 1팀 크루바 구독 (틱톡샵 툴)"], ["카카오T일반택시_0", "2026-09-17", "00:07", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-17", "00:07", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["CRUVA COMMUNITY", "2026-09-17", "13:33", "(판매)광고선전비_브랜딩", "틱톡샵 라이브 크리에이터 지급 비용"], ["티머니택시(법인)_4", "2026-09-18", "17:38", "(판매)복리후생비_출퇴근교통비", "09월 달바 전사회식 팀이동비용"], ["VERCEL INC.", "2026-09-18", "14:46", "(판매)지급수수료_일반", "틱톡 영상 분석기 웹사이트 서버 비용"], ["카카오T일반택시_0", "2026-09-18", "22:59", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-18", "22:59", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시_0", "2026-09-22", "12:27", "(판매)복리후생비_출퇴근교통비", "09월 트디알 팀이동비용"], ["카카오T일반택시_0", "2026-09-22", "14:31", "(판매)복리후생비_출퇴근교통비", "09월 트디알 팀이동비용"], ["카카오T일반택시(법인)_4", "2026-09-22", "14:31", "(판매)복리후생비_출퇴근교통비", "09월 트디알 팀이동비용"], ["(주)우아한형제들 주식회사 우아 1", "2026-09-22", "19:58", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시_0", "2026-09-22", "23:47", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-22", "23:47", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["(주)우아한형제들 신용카드(배민오더)", "2026-09-23", "23:27", "(판매)복리후생비_식비", "야근 식대"], ["ANTHROPIC* CLAUDE SUB", "2026-09-24", "21:42", "(판매)지급수수료_일반", "커머스 1팀 클로드 구독"], ["OPENAI *CHATGPT SUBSCR", "2026-09-25", "17:24", "(판매)지급수수료_일반", "최진원 AI 툴 구독"], ["CLIPTO MONTHLY SEP#4", "2026-09-25", "19:58", "(판매)지급수수료_일반", "커머스 1팀 클로드 구독"], ["EUKAAI CORPORATION", "2026-09-26", "00:21", "(판매)지급수수료_일반", "커머스 1팀 유카 구독"], ["KALODATA", "2026-09-28", "22:24", "(판매)지급수수료_일반", "커머스 1팀 칼로데이터 구독"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-09-28", "13:50", "(판매)복리후생비_식비", "야근 식대"], ["APIFY* INV#20260929077", "2026-09-29", "09:25", "(판매)지급수수료_일반", "틱톡 영상 분석기 웹사이트 서버 비용"], ["CRUVA COMMUNITY", "2026-09-29", "17:01", "(판매)광고선전비_브랜딩", "틱톡샵 라이브 크리에이터 지급 비용"], ["CRUVA COMMUNITY", "2026-09-30", "13:34", "(판매)광고선전비_브랜딩", "틱톡샵 라이브 크리에이터 지급 비용"], ["카카오T일반택시(법인)_4", "2026-09-30", "20:54", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-30", "20:54", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-09-30", "18:08", "(판매)여비교통비_일반 교통비", "크리에이터 출장 택시비"], ["카카오T일반택시(법인)_4", "2026-09-30", "18:08", "(판매)여비교통비_일반 교통비", "크리에이터 출장 택시비"], ["CRUVA COMMUNITY", "2026-09-30", "13:35", "(판매)광고선전비_브랜딩", "틱톡샵 라이브 크리에이터 지급 비용"], ["(주)우아한형제들 주식회사 우아 1", "2026-10-01", "20:15", "(판매)복리후생비_식비", "야근 식대 (최진원, 김도현)"], ["CRUVA COMMUNITY", "2026-10-01", "21:45", "(판매)지급수수료_일반", "틱톡샵 툴 구독비용"], ["카카오T일반택시(법인)_4", "2026-10-01", "23:36", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시_0", "2026-10-01", "23:36", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["NOTION YY2LFYJL-0004", "2026-10-02", "21:18", "(판매)지급수수료_일반", "팀 노션 구독 비용"], ["구글클라우드코리아 구글클라우드코리아 ", "2026-10-02", "06:19", "(판매)지급수수료_일반", "틱톡샵 AI 구독 비용"], ["ANTHROPIC* CLAUDE SUB", "2026-10-07", "17:59", "(판매)지급수수료_일반", "틱톡샵 AI 구독 비용"], ["CRUVA COMMUNITY", "2026-10-08", "09:03", "(판매)광고선전비_브랜딩", "10월 틱톡샵 라이브 크리에이터 협업 비용"], ["CRUVA COMMUNITY", "2026-10-08", "20:07", "(판매)광고선전비_브랜딩", "10월 틱톡샵 라이브 크리에이터 협업 비용"], ["CRUVA COMMUNITY", "2026-10-11", "14:55", "(판매)광고선전비_브랜딩", "10월 틱톡샵 라이브 크리에이터 협업 비용"], ["CANVA* I05032-11036054", "2026-10-12", "13:48", "(판매)지급수수료_일반", "틱톡샵 캔바 구독 비용"], ["OPENAI *CHATGPT SUBSCR", "2026-10-15", "19:52", "(판매)지급수수료_일반", "틱톡샵 AI 구독 비용"], ["CRUVA COMMUNITY", "2026-10-16", "23:18", "(판매)광고선전비_브랜딩", "10월 틱톡샵 라이브 크리에이터 협업 비용"], ["VERCEL INC.", "2026-10-16", "05:39", "(판매)지급수수료_일반", "틱톡샵 AI 구독 비용"], ["우아한형제들 주식회사우아）", "2026-10-17", "11:54", "(판매)복리후생비_식비", "야근 식대"], ["카카오T일반택시(법인)_4", "2026-10-17", "02:51", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-10-17", "02:51", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["CRUVA", "2026-10-17", "09:03", "(판매)지급수수료_일반", "틱톡샵 툴 구독 비용 (스페인, 프랑스)"], ["카카오T일반택시(법인)_4", "2026-10-17", "00:27", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시_4", "2026-10-19", "23:58", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["(주)우아한형제들 신용카드(한집배달_배민클럽)", "2026-10-19", "19:57", "(판매)복리후생비_식비", "야근 식대"], ["티머니 개인택시_0", "2026-10-19", "23:56", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-10-20", "13:36", "(판매)여비교통비_일반 교통비", "틱톡 셀러 세미나 이동 비용 (최진원, 조윤주, 조서연)"], ["카카오T일반택시(법인)_4", "2026-10-20", "13:36", "(판매)여비교통비_일반 교통비", "틱톡 셀러 세미나 이동 비용 (최진원, 조윤주, 조서연)"], ["카카오T일반택시_0", "2026-10-20", "19:04", "(판매)여비교통비_일반 교통비", "틱톡 셀러 세미나 이동 비용 (최진원, 조윤주, 조서연)"], ["우아한형제들 주식회사우아）", "2026-10-20", "19:01", "(판매)복리후생비_식비", "야근 식대"], ["CRUVA COMMUNITY", "2026-10-21", "16:58", "(판매)광고선전비_브랜딩", "10월 틱톡샵 라이브 크리에이터 협업 비용"], ["(주)우아한형제들 (주)우아한형제1", "2026-10-21", "20:57", "(판매)복리후생비_식비", "야근 식대"], ["베리키친 강남", "2026-10-23", "15:06", "(판매)복리후생비_식비", "야근 식대 (이지명, 김도현)"], ["카카오T일반택시(법인)_4", "2026-10-23", "20:01", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시(법인)_4", "2026-10-23", "20:01", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["ANTHROPIC* CLAUDE SUB", "2026-10-24", "21:42", "(판매)지급수수료_일반", "팀 AI 툴 구독 비용 (클로드)"], ["OPENAI *CHATGPT SUBSCR", "2026-10-25", "17:24", "(판매)지급수수료_일반", "AI 툴 구독 비용 (김민주)"], ["CLIPTO MONTHLY OCT#4", "2026-10-25", "19:57", "(판매)지급수수료_일반", "틱톡샵 영상 분석 툴 구독 비용"], ["카카오T일반택시_0", "2026-10-26", "23:43", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["카카오T일반택시_0", "2026-10-26", "12:55", "(판매)여비교통비_일반 교통비", "야근 교통비"], ["구글클라우드코리아 구글클라우드코리아 ", "2026-10-28", "17:58", "(판매)지급수수료_일반", "틱톡샵 툴 구독 비용"], ["KALODATA", "2026-10-28", "22:24", "(판매)지급수수료_일반", "틱톡샵 툴 구독 비용"], ["(주)우아한형제들 (주)우아한형제1", "2026-10-28", "00:39", "(판매)복리후생비_식비", "야근 식대"], ["TikTok Inc.", "2026-10-29", "11:21", "(판매)광고선전비_브랜딩", "10월 틱톡샵 라이브 크리에이터 협업 비용"], ["APIFY* INV#20261029052", "2026-10-29", "09:16", "(판매)지급수수료_일반", "틱톡샵 툴 구독 비용"]];
+
+const ACCOUNTS = [
+  "(판매)복리후생비_식비",
+  "(판매)여비교통비_일반 교통비",
+  "(판매)복리후생비_팀운영비(교통)",
+  "(판매)복리후생비_출퇴근교통비",
+  "(판매)지급수수료_일반",
+  "(판매)광고선전비_브랜딩",
+];
+
+// 키워드 규칙: 학습 데이터에 없는 가맹점용
+const KEYWORD_RULES = [
+  { re: /우아한|배민|배달의민족|쿠팡이츠|요기요/, acct: "(판매)복리후생비_식비", memo: "야근 식대", why: "배달앱" },
+  { re: /택시|카카오T|티머니|우버|UBER/i, acct: "(판매)여비교통비_일반 교통비", memo: "야근 교통비", why: "택시" },
+  { re: /VPN/i, acct: "(판매)지급수수료_일반", memo: "틱톡샵 VPN 구독", why: "VPN 구독" },
+];
+
+const STORE_KEY = "card-match-rules-v1";
+const MONTHS = /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)$/;
+const SUFFIX = /^(INC|INC\.|LABS|LABS,|LTD|LLC|CORP|CORPORATION|CO|MONTHLY|SUBSCRIPTION|SUBSCR)$/;
+
+// 가맹점명 → 매칭 키. 매달 바뀌는 꼬리(인보이스 번호, 월 이름 등)를 떼어냄
+function merchantKey(name) {
+  let s = String(name || "").trim();
+  if (/[가-힣]/.test(s)) {
+    // 국내 가맹점: 가맹점명 그대로 (공백 정리)
+    return s.replace(/\s+/g, " ");
+  }
+  s = s.toUpperCase().split("*")[0];
+  const toks = s.replace(/[.,]/g, " ").split(/\s+/).filter(Boolean)
+    .filter(t => !/\d/.test(t) && !t.startsWith("#") && !MONTHS.test(t) && !SUFFIX.test(t));
+  return toks.join(" ") || s.trim();
+}
+const firstToken = k => /[가-힣]/.test(k) ? null : k.split(" ")[0];
+
+function cleanMemo(m) { return String(m || "").replace(/^\s*\d{1,2}월\s*/, "").trim(); }
+
+// 학습: 가맹점 키별로 가장 많이 쓴 (계정, 적요), 동률이면 최근 것
+function learn(history) {
+  const map = {};
+  for (const h of history) {
+    if (!h.acct) continue;
+    for (const k of [merchantKey(h.merchant), "~" + firstToken(merchantKey(h.merchant))]) {
+      if (k === "~null") continue;
+      const e = map[k] ||= { n: 0, accts: {}, memos: {}, last: "" };
+      e.n++;
+      e.accts[h.acct] = (e.accts[h.acct] || 0) + 1;
+      const m = cleanMemo(h.memo);
+      const prev = e.memos[m] || { n: 0, d: "" };
+      e.memos[m] = { n: prev.n + 1, d: h.date > prev.d ? h.date : prev.d, acct: h.acct };
+    }
+  }
+  const out = {};
+  for (const [k, e] of Object.entries(map)) {
+    const acctEntries = Object.entries(e.accts).sort((a, b) => b[1] - a[1]);
+    const acct = acctEntries[0][0];
+    const memo = Object.entries(e.memos).filter(([, v]) => v.acct === acct)
+      .sort((a, b) => b[1].n - a[1].n || (b[1].d > a[1].d ? 1 : -1))[0][0];
+    out[k] = { acct, memo, n: e.n, share: acctEntries[0][1] / e.n, alts: acctEntries.length };
+  }
+  return out;
+}
+
+function loadUserRules() { try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch { return {}; } }
+function saveUserRule(key, acct, memo) {
+  const r = loadUserRules(); r[key] = { acct, memo }; localStorage.setItem(STORE_KEY, JSON.stringify(r));
+}
+
+let learned = {};
+let seedCount = 0, fileHistCount = 0;
+function rebuild(fileHistory) {
+  const seed = SEED.map(([merchant, date, time, acct, memo]) => ({ merchant, date, time, acct, memo }));
+  seedCount = seed.length; fileHistCount = fileHistory.length;
+  // 기본 학습 데이터와 파일 내역이 겹치면 한 번만 센다
+  const seen = new Set(), merged = [];
+  for (const h of seed.concat(fileHistory)) {
+    const k = [h.merchant, h.date, h.time].join("|");
+    if (!seen.has(k)) { seen.add(k); merged.push(h); }
+  }
+  learned = learn(merged);
+  renderLearnInfo();
+}
+function renderLearnInfo() {
+  const n = Object.keys(learned).filter(k => !k.startsWith("~")).length;
+  const u = Object.keys(loadUserRules()).length;
+  document.getElementById("learnInfo").innerHTML =
+    `기본 학습 ${seedCount}건${fileHistCount ? ` + 이번 파일의 처리 완료 ${fileHistCount}건` : ""}<br>` +
+    `가맹점 ${n}곳의 패턴을 알고 있습니다.<br>내가 저장한 규칙: ${u}개`;
+}
+
+const hourOf = t => { const m = String(t || "").match(/(\d{1,2}):/); return m ? +m[1] : null; };
+const isNight = h => h !== null && (h >= 19 || h < 6);
+
+// 한 건 추천
+function suggest(row) {
+  const key = merchantKey(row.merchant);
+  const user = loadUserRules()[key];
+  if (user) return { acct: user.acct, memo: user.memo, level: "ok", why: "내가 저장한 규칙" };
+
+  let s = null;
+  const L = learned[key];
+  if (L) {
+    s = { acct: L.acct, memo: L.memo, level: L.share >= 0.8 ? "ok" : "mid",
+          why: `지난 ${L.n}건 중 ${Math.round(L.share * 100)}% 이 계정` };
+  } else {
+    const ft = firstToken(key), F = ft && learned["~" + ft];
+    if (F) s = { acct: F.acct, memo: F.memo, level: "mid", why: `비슷한 가맹점(${ft}) 기준 추정` };
+  }
+  if (!s) {
+    const kw = KEYWORD_RULES.find(r => r.re.test(row.merchant));
+    if (kw) s = { acct: kw.acct, memo: kw.memo, level: "mid", why: `키워드(${kw.why})로 추정` };
+  }
+  // 처음 보는 가맹점: 국내 야간 결제는 식대, 해외 결제는 툴 구독으로 추정
+  if (!s && /[가-힣]/.test(row.merchant) && isNight(hourOf(row.time)) && row.amount > 0 && row.amount <= 150000)
+    s = { acct: "(판매)복리후생비_식비", memo: "야근 식대", level: "no", why: "처음 보는 가맹점 · 저녁 국내 결제라 식대로 추정" };
+  if (!s && !/[가-힣]/.test(row.merchant))
+    s = { acct: "(판매)지급수수료_일반", memo: "", level: "no", why: "처음 보는 해외 가맹점 · 툴 구독으로 추정, 적요 입력 필요" };
+  if (!s) return { acct: "", memo: "", level: "no", why: "처음 보는 가맹점 — 직접 입력해 주세요" };
+
+  // 택시: 야간이면 야근 교통비, 낮이면 용도 확인
+  if (/택시|카카오T|티머니|우버/i.test(row.merchant)) {
+    const h = hourOf(row.time);
+    if (isNight(h)) { s.acct = "(판매)여비교통비_일반 교통비"; s.memo = "야근 교통비"; s.level = "ok"; s.why = `${h}시 탑승 → 야근`; }
+    else { s.level = "mid"; s.why = `${h ?? "?"}시 탑승 — 야근/외근/회식 중 확인`; }
+  }
+  // 배달앱: 낮 시간이면 확인
+  if (s.acct === "(판매)복리후생비_식비" && !isNight(hourOf(row.time))) {
+    s.level = "mid"; s.why += " · 낮 시간 결제, 야근 식대 맞는지 확인";
+  }
+  if (/선물하기/.test(row.merchant)) { s.level = "mid"; s.why = "선물하기 — 식대인지 확인"; }
+  return s;
+}
+
+// 승인취소 상계, 같은 날 같은 금액 중복 표시
+function markSpecial(rows) {
+  rows.forEach((r, i) => {
+    if (r.amount < 0) {
+      const j = rows.findIndex((o, k) => k !== i && o.amount === -r.amount && merchantKey(o.merchant) === merchantKey(r.merchant) && !o.special);
+      r.special = "취소"; r.sug = { acct: "", memo: "", level: "skip", why: "승인취소 건" };
+      if (j >= 0) { rows[j].special = "취소"; rows[j].sug = { acct: "", memo: "", level: "skip", why: "승인 후 취소됨 — 상계, 입력 불필요" }; }
+    }
+  });
+  const seen = {};
+  rows.forEach(r => {
+    if (r.special) return;
+    const k = [r.date, merchantKey(r.merchant), r.amount].join("|");
+    if (seen[k]) { for (const o of [seen[k], r]) { o.sug.level = "mid"; if (!/중복/.test(o.sug.why)) o.sug.why += " · 같은 날 같은 금액 2건, 중복 결제인지 확인"; } }
+    else seen[k] = r;
+  });
+}
+
+// ---------- 입력 파싱 ----------
+const COLS = { merchant: ["가맹점명"], date: ["승인일", "승인일자"], time: ["승인시간"], amount: ["승인금액", "합계금액"],
+               acct: ["비용계정"], memo: ["적요"], status: ["처리상태"], cancel: ["승인취소여부"] };
+let current = { header: [], raw: [], rows: [] };
+
+function fmtDate(v) {
+  if (v instanceof Date) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}`;
+  const s = String(v || "").trim(); const m = s.match(/(\d{4})[-./]?(\d{1,2})[-./]?(\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : s;
+}
+function fmtTime(v) {
+  if (v instanceof Date) return `${String(v.getHours()).padStart(2, "0")}:${String(v.getMinutes()).padStart(2, "0")}`;
+  if (typeof v === "number" && v < 1) { const mins = Math.round(v * 1440); return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`; }
+  const s = String(v || ""); const m = s.match(/(\d{1,2}):(\d{2})/); return m ? `${m[1].padStart(2, "0")}:${m[2]}` : s;
+}
+const num = v => typeof v === "number" ? v : +String(v || "0").replace(/[^\d.-]/g, "") || 0;
+
+function ingest(aoa) {
+  const hi = aoa.findIndex(r => r.some(c => String(c).trim() === "가맹점명"));
+  if (hi < 0) { toast("제목줄(가맹점명 등)을 찾지 못했어요. 제목줄을 포함해서 넣어 주세요."); return; }
+  const header = aoa[hi].map(c => String(c ?? "").trim());
+  const idx = {}; for (const [k, names] of Object.entries(COLS)) idx[k] = header.findIndex(h => names.includes(h));
+  const raw = aoa.slice(hi + 1).filter(r => r.some(c => c !== "" && c != null));
+  const all = raw.map((r, i) => ({
+    i, merchant: String(r[idx.merchant] ?? ""), date: fmtDate(r[idx.date]), time: fmtTime(r[idx.time]),
+    amount: num(r[idx.amount]), acct: idx.acct >= 0 ? String(r[idx.acct] ?? "").trim() : "",
+    memo: idx.memo >= 0 ? String(r[idx.memo] ?? "").trim() : "",
+    done: idx.status >= 0 ? String(r[idx.status]).trim() === "처리" : false,
+  }));
+  const history = all.filter(r => r.acct && r.done !== false && r.acct !== "");
+  rebuild(history);
+  const todo = all.filter(r => !r.acct);
+  todo.forEach(r => r.sug = suggest(r));
+  markSpecial(todo);
+  current = { header, raw, idx, rows: todo };
+  render();
+}
+
+// ---------- 화면 ----------
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function render() {
+  const rows = current.rows;
+  document.getElementById("result").classList.remove("hidden");
+  const c = { ok: 0, mid: 0, no: 0, skip: 0 }; rows.forEach(r => c[r.sug.level]++);
+  document.getElementById("summary").innerHTML =
+    `<b>입력할 건 ${rows.length}건</b>
+     <span class="pill p-ok">확실 ${c.ok}</span><span class="pill p-mid">확인 필요 ${c.mid}</span>
+     <span class="pill p-no">처음 보는 가맹점 ${c.no}</span><span class="pill p-skip">입력 불필요 ${c.skip}</span>
+     <span class="spacer"></span>
+     <button id="copyBtn" class="primary">적요·계정 복사 (영림원 붙여넣기용)</button>
+     <button id="xlsxBtn">엑셀로 내려받기</button>`;
+  if (!rows.length) { document.getElementById("rows").innerHTML = `<tr><td colspan="8" class="why">비용계정이 비어 있는 건이 없습니다. 모두 처리된 내역이에요.</td></tr>`; }
+  else document.getElementById("rows").innerHTML = rows.map((r, n) => `
+    <tr class="${r.sug.level}" data-n="${n}">
+      <td>${n + 1}</td><td>${esc(r.date)}</td><td>${esc(r.time)}</td>
+      <td class="merchant">${esc(r.merchant)}</td><td class="num">${r.amount.toLocaleString()}</td>
+      <td><select ${r.sug.level === "skip" ? "disabled" : ""}>
+        <option value="">— 선택 —</option>
+        ${ACCOUNTS.concat(r.sug.acct && !ACCOUNTS.includes(r.sug.acct) ? [r.sug.acct] : [])
+          .map(a => `<option ${a === r.sug.acct ? "selected" : ""}>${esc(a)}</option>`).join("")}
+      </select></td>
+      <td><input class="memo" value="${esc(r.sug.memo)}" ${r.sug.level === "skip" ? "disabled" : ""}></td>
+      <td class="why">${esc(r.sug.why)}</td>
+    </tr>`).join("");
+
+  document.querySelectorAll("#rows tr[data-n]").forEach(tr => {
+    const r = rows[+tr.dataset.n];
+    const onChange = () => {
+      r.sug.acct = tr.querySelector("select").value; r.sug.memo = tr.querySelector("input").value;
+      if (r.sug.acct && r.sug.memo) {
+        saveUserRule(merchantKey(r.merchant), r.sug.acct, r.sug.memo);
+        r.sug.level = "ok"; r.sug.why = "직접 확인함 · 다음부터 자동 적용"; tr.className = "ok";
+        tr.querySelector(".why").textContent = r.sug.why; renderLearnInfo();
+      }
+    };
+    tr.querySelector("select").addEventListener("change", onChange);
+    tr.querySelector("input").addEventListener("change", onChange);
+  });
+  document.getElementById("copyBtn").onclick = copyTsv;
+  document.getElementById("xlsxBtn").onclick = downloadXlsx;
+}
+
+function copyTsv() {
+  const rows = current.rows;
+  const empty = rows.filter(r => r.sug.level !== "skip" && (!r.sug.acct || !r.sug.memo)).length;
+  const tsv = rows.map(r => r.sug.level === "skip" ? "\t" : `${r.sug.acct}\t${r.sug.memo}`).join("\n");
+  navigator.clipboard.writeText(tsv).then(() =>
+    toast(empty ? `복사했어요. 단, ${empty}건은 아직 비어 있어요.` : `${rows.length}건 복사했어요. 영림원 첫 행의 비용계정 칸에 붙여넣으세요.`));
+}
+
+function downloadXlsx() {
+  const { header, raw, idx, rows } = current;
+  const out = raw.map(r => r.slice());
+  rows.forEach(r => {
+    if (r.sug.level === "skip") return;
+    if (idx.acct >= 0) out[r.i][idx.acct] = r.sug.acct;
+    if (idx.memo >= 0) out[r.i][idx.memo] = r.sug.memo;
+  });
+  let h = header.slice();
+  if (idx.acct < 0 || idx.memo < 0) { // 열이 없으면 끝에 추가
+    h = h.concat(["비용계정(추천)", "적요(추천)"]);
+    rows.forEach(r => out[r.i].push(r.sug.acct, r.sug.memo));
+  }
+  const ws = XLSX.utils.aoa_to_sheet([h].concat(out));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+  XLSX.writeFile(wb, "법카_적요매칭.xlsx");
+}
+
+function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3500); }
+
+// ---------- 이벤트 ----------
+function readFile(f) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    const wb = XLSX.read(e.target.result, { type: "array", cellDates: true });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    ingest(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "" }));
+  };
+  reader.readAsArrayBuffer(f);
+}
+const drop = document.getElementById("drop"), file = document.getElementById("file");
+drop.onclick = () => file.click();
+file.onchange = () => file.files[0] && readFile(file.files[0]);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && readFile(e.dataTransfer.files[0]); };
+document.getElementById("pasteBtn").onclick = () => {
+  const txt = document.getElementById("paste").value;
+  ingest(txt.split(/\r?\n/).map(l => l.split("\t")));
+};
+document.getElementById("resetBtn").onclick = () => {
+  if (confirm("내가 저장한 규칙을 모두 지울까요?")) { localStorage.removeItem(STORE_KEY); renderLearnInfo(); toast("초기화했어요."); }
+};
+rebuild([]);
+</script>
+</body>
+</html>

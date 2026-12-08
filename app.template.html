@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>법인카드 적요·비용계정 매칭</title>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+  :root { --bg:#f7f7f5; --fg:#1d1d1b; --muted:#6b6b66; --line:#e2e1dc; --hi:#0f62fe;
+          --ok:#e7f4ea; --okb:#2e7d32; --mid:#fff6dc; --midb:#a66a00; --no:#fdecea; --nob:#c62828; --skip:#eeeeec; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:20px 28px 12px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  header p { margin:0; color:var(--muted); }
+  main { padding:0 28px 40px; }
+  .steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin:12px 0 16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:14px; margin:0 0 8px; }
+  .drop { border:2px dashed var(--line); border-radius:8px; padding:18px; text-align:center; color:var(--muted); cursor:pointer; }
+  .drop.over { border-color:var(--hi); color:var(--hi); }
+  textarea { width:100%; height:70px; font:12px monospace; border:1px solid var(--line); border-radius:6px; padding:6px; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button.primary { background:var(--hi); color:#fff; border-color:var(--hi); }
+  button:disabled { opacity:.5; cursor:default; }
+  .summary { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:8px 0 12px; }
+  .pill { padding:3px 10px; border-radius:999px; font-size:13px; }
+  .p-ok { background:var(--ok); color:var(--okb); } .p-mid { background:var(--mid); color:var(--midb); }
+  .p-no { background:var(--no); color:var(--nob); } .p-skip { background:var(--skip); color:var(--muted); }
+  .spacer { flex:1; }
+  table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  th { background:#fafaf8; font-weight:600; font-size:12px; color:var(--muted); position:sticky; top:0; }
+  td:nth-child(2), td:nth-child(3) { white-space:nowrap; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  tr.ok td:first-child { box-shadow:inset 4px 0 var(--okb); }
+  tr.mid { background:var(--mid); } tr.mid td:first-child { box-shadow:inset 4px 0 var(--midb); }
+  tr.no { background:var(--no); } tr.no td:first-child { box-shadow:inset 4px 0 var(--nob); }
+  tr.skip { color:var(--muted); background:var(--skip); }
+  select, input.memo { font:inherit; width:100%; border:1px solid var(--line); border-radius:5px; padding:4px 6px; background:#fff; }
+  select { min-width:190px; }
+  input.memo { min-width:220px; }
+  .why { font-size:12px; color:var(--muted); }
+  .merchant { max-width:260px; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1d1d1b; color:#fff; padding:8px 16px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  .toast.show { opacity:1; }
+  details { margin-top:16px; } summary { cursor:pointer; color:var(--muted); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>법인카드 적요·비용계정 매칭</h1>
+  <p>영림원에 뜬 카드 사용내역을 넣으면, 지난 처리 내역을 학습해 <b>비용계정</b>과 <b>적요</b>를 채워줍니다. 데이터는 이 브라우저 밖으로 나가지 않습니다.</p>
+</header>
+<main>
+  <div class="steps">
+    <div class="card">
+      <h2>1. 내역 넣기</h2>
+      <div class="drop" id="drop">영림원에서 내려받은 엑셀을 여기로 끌어다 놓기<br><small>또는 클릭해서 선택</small></div>
+      <input type="file" id="file" accept=".xlsx,.xls,.csv" class="hidden">
+    </div>
+    <div class="card">
+      <h2>또는 영림원 화면에서 복사해 붙여넣기</h2>
+      <textarea id="paste" placeholder="영림원 그리드에서 제목줄 포함으로 전체 선택 → Ctrl+C → 여기에 Ctrl+V"></textarea>
+      <div style="margin-top:6px"><button id="pasteBtn">붙여넣은 내용 불러오기</button></div>
+    </div>
+    <div class="card">
+      <h2>학습 상태</h2>
+      <div id="learnInfo" class="why"></div>
+      <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap">
+        <button id="resetBtn">내가 저장한 규칙 초기화</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="result" class="hidden">
+    <div class="summary" id="summary"></div>
+    <table>
+      <thead><tr>
+        <th>#</th><th>승인일</th><th>시간</th><th>가맹점명</th><th style="text-align:right">승인금액</th>
+        <th>비용계정</th><th>적요</th><th>근거</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <details>
+    <summary>사용 방법</summary>
+    <ol>
+      <li>영림원 법인카드 화면에서 내역을 조회해 엑셀로 내려받거나, 그리드를 복사합니다. 이미 처리된 지난 달 내역도 같이 넣으면 그만큼 더 학습합니다.</li>
+      <li><b style="color:var(--okb)">초록</b>은 그대로 써도 되는 건, <b style="color:var(--midb)">노랑</b>은 확인이 필요한 건, <b style="color:var(--nob)">빨강</b>은 처음 보는 가맹점입니다.</li>
+      <li>고친 내용은 이 브라우저에 규칙으로 저장되어 다음 달부터 자동으로 채워집니다.</li>
+      <li>"적요·계정 복사"를 누르고 영림원 그리드의 첫 행 비용계정 칸에 붙여넣거나, 엑셀로 내려받아 업로드합니다.</li>
+    </ol>
+  </details>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+// 지난 처리 내역 (가맹점명, 승인일, 승인시간, 비용계정, 적요) — 시드 학습 데이터
+const SEED = /*SEED*/[];
+
+const ACCOUNTS = [
+  "(판매)복리후생비_식비",
+  "(판매)여비교통비_일반 교통비",
+  "(판매)복리후생비_팀운영비(교통)",
+  "(판매)복리후생비_출퇴근교통비",
+  "(판매)지급수수료_일반",
+  "(판매)광고선전비_브랜딩",
+];
+
+// 키워드 규칙: 학습 데이터에 없는 가맹점용
+const KEYWORD_RULES = [
+  { re: /우아한|배민|배달의민족|쿠팡이츠|요기요/, acct: "(판매)복리후생비_식비", memo: "야근 식대", why: "배달앱" },
+  { re: /택시|카카오T|티머니|우버|UBER/i, acct: "(판매)여비교통비_일반 교통비", memo: "야근 교통비", why: "택시" },
+  { re: /VPN/i, acct: "(판매)지급수수료_일반", memo: "틱톡샵 VPN 구독", why: "VPN 구독" },
+];
+
+const STORE_KEY = "card-match-rules-v1";
+const MONTHS = /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)$/;
+const SUFFIX = /^(INC|INC\.|LABS|LABS,|LTD|LLC|CORP|CORPORATION|CO|MONTHLY|SUBSCRIPTION|SUBSCR)$/;
+
+// 가맹점명 → 매칭 키. 매달 바뀌는 꼬리(인보이스 번호, 월 이름 등)를 떼어냄
+function merchantKey(name) {
+  let s = String(name || "").trim();
+  if (/[가-힣]/.test(s)) {
+    // 국내 가맹점: 가맹점명 그대로 (공백 정리)
+    return s.replace(/\s+/g, " ");
+  }
+  s = s.toUpperCase().split("*")[0];
+  const toks = s.replace(/[.,]/g, " ").split(/\s+/).filter(Boolean)
+    .filter(t => !/\d/.test(t) && !t.startsWith("#") && !MONTHS.test(t) && !SUFFIX.test(t));
+  return toks.join(" ") || s.trim();
+}
+const firstToken = k => /[가-힣]/.test(k) ? null : k.split(" ")[0];
+
+function cleanMemo(m) { return String(m || "").replace(/^\s*\d{1,2}월\s*/, "").trim(); }
+
+// 학습: 가맹점 키별로 가장 많이 쓴 (계정, 적요), 동률이면 최근 것
+function learn(history) {
+  const map = {};
+  for (const h of history) {
+    if (!h.acct) continue;
+    for (const k of [merchantKey(h.merchant), "~" + firstToken(merchantKey(h.merchant))]) {
+      if (k === "~null") continue;
+      const e = map[k] ||= { n: 0, accts: {}, memos: {}, last: "" };
+      e.n++;
+      e.accts[h.acct] = (e.accts[h.acct] || 0) + 1;
+      const m = cleanMemo(h.memo);
+      const prev = e.memos[m] || { n: 0, d: "" };
+      e.memos[m] = { n: prev.n + 1, d: h.date > prev.d ? h.date : prev.d, acct: h.acct };
+    }
+  }
+  const out = {};
+  for (const [k, e] of Object.entries(map)) {
+    const acctEntries = Object.entries(e.accts).sort((a, b) => b[1] - a[1]);
+    const acct = acctEntries[0][0];
+    const memo = Object.entries(e.memos).filter(([, v]) => v.acct === acct)
+      .sort((a, b) => b[1].n - a[1].n || (b[1].d > a[1].d ? 1 : -1))[0][0];
+    out[k] = { acct, memo, n: e.n, share: acctEntries[0][1] / e.n, alts: acctEntries.length };
+  }
+  return out;
+}
+
+function loadUserRules() { try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch { return {}; } }
+function saveUserRule(key, acct, memo) {
+  const r = loadUserRules(); r[key] = { acct, memo }; localStorage.setItem(STORE_KEY, JSON.stringify(r));
+}
+
+let learned = {};
+let seedCount = 0, fileHistCount = 0;
+function rebuild(fileHistory) {
+  const seed = SEED.map(([merchant, date, time, acct, memo]) => ({ merchant, date, time, acct, memo }));
+  seedCount = seed.length; fileHistCount = fileHistory.length;
+  // 기본 학습 데이터와 파일 내역이 겹치면 한 번만 센다
+  const seen = new Set(), merged = [];
+  for (const h of seed.concat(fileHistory)) {
+    const k = [h.merchant, h.date, h.time].join("|");
+    if (!seen.has(k)) { seen.add(k); merged.push(h); }
+  }
+  learned = learn(merged);
+  renderLearnInfo();
+}
+function renderLearnInfo() {
+  const n = Object.keys(learned).filter(k => !k.startsWith("~")).length;
+  const u = Object.keys(loadUserRules()).length;
+  document.getElementById("learnInfo").innerHTML =
+    `기본 학습 ${seedCount}건${fileHistCount ? ` + 이번 파일의 처리 완료 ${fileHistCount}건` : ""}<br>` +
+    `가맹점 ${n}곳의 패턴을 알고 있습니다.<br>내가 저장한 규칙: ${u}개`;
+}
+
+const hourOf = t => { const m = String(t || "").match(/(\d{1,2}):/); return m ? +m[1] : null; };
+const isNight = h => h !== null && (h >= 19 || h < 6);
+
+// 한 건 추천
+function suggest(row) {
+  const key = merchantKey(row.merchant);
+  const user = loadUserRules()[key];
+  if (user) return { acct: user.acct, memo: user.memo, level: "ok", why: "내가 저장한 규칙" };
+
+  let s = null;
+  const L = learned[key];
+  if (L) {
+    s = { acct: L.acct, memo: L.memo, level: L.share >= 0.8 ? "ok" : "mid",
+          why: `지난 ${L.n}건 중 ${Math.round(L.share * 100)}% 이 계정` };
+  } else {
+    const ft = firstToken(key), F = ft && learned["~" + ft];
+    if (F) s = { acct: F.acct, memo: F.memo, level: "mid", why: `비슷한 가맹점(${ft}) 기준 추정` };
+  }
+  if (!s) {
+    const kw = KEYWORD_RULES.find(r => r.re.test(row.merchant));
+    if (kw) s = { acct: kw.acct, memo: kw.memo, level: "mid", why: `키워드(${kw.why})로 추정` };
+  }
+  // 처음 보는 가맹점: 국내 야간 결제는 식대, 해외 결제는 툴 구독으로 추정
+  if (!s && /[가-힣]/.test(row.merchant) && isNight(hourOf(row.time)) && row.amount > 0 && row.amount <= 150000)
+    s = { acct: "(판매)복리후생비_식비", memo: "야근 식대", level: "no", why: "처음 보는 가맹점 · 저녁 국내 결제라 식대로 추정" };
+  if (!s && !/[가-힣]/.test(row.merchant))
+    s = { acct: "(판매)지급수수료_일반", memo: "", level: "no", why: "처음 보는 해외 가맹점 · 툴 구독으로 추정, 적요 입력 필요" };
+  if (!s) return { acct: "", memo: "", level: "no", why: "처음 보는 가맹점 — 직접 입력해 주세요" };
+
+  // 택시: 야간이면 야근 교통비, 낮이면 용도 확인
+  if (/택시|카카오T|티머니|우버/i.test(row.merchant)) {
+    const h = hourOf(row.time);
+    if (isNight(h)) { s.acct = "(판매)여비교통비_일반 교통비"; s.memo = "야근 교통비"; s.level = "ok"; s.why = `${h}시 탑승 → 야근`; }
+    else { s.level = "mid"; s.why = `${h ?? "?"}시 탑승 — 야근/외근/회식 중 확인`; }
+  }
+  // 배달앱: 낮 시간이면 확인
+  if (s.acct === "(판매)복리후생비_식비" && !isNight(hourOf(row.time))) {
+    s.level = "mid"; s.why += " · 낮 시간 결제, 야근 식대 맞는지 확인";
+  }
+  if (/선물하기/.test(row.merchant)) { s.level = "mid"; s.why = "선물하기 — 식대인지 확인"; }
+  return s;
+}
+
+// 승인취소 상계, 같은 날 같은 금액 중복 표시
+function markSpecial(rows) {
+  rows.forEach((r, i) => {
+    if (r.amount < 0) {
+      const j = rows.findIndex((o, k) => k !== i && o.amount === -r.amount && merchantKey(o.merchant) === merchantKey(r.merchant) && !o.special);
+      r.special = "취소"; r.sug = { acct: "", memo: "", level: "skip", why: "승인취소 건" };
+      if (j >= 0) { rows[j].special = "취소"; rows[j].sug = { acct: "", memo: "", level: "skip", why: "승인 후 취소됨 — 상계, 입력 불필요" }; }
+    }
+  });
+  const seen = {};
+  rows.forEach(r => {
+    if (r.special) return;
+    const k = [r.date, merchantKey(r.merchant), r.amount].join("|");
+    if (seen[k]) { for (const o of [seen[k], r]) { o.sug.level = "mid"; if (!/중복/.test(o.sug.why)) o.sug.why += " · 같은 날 같은 금액 2건, 중복 결제인지 확인"; } }
+    else seen[k] = r;
+  });
+}
+
+// ---------- 입력 파싱 ----------
+const COLS = { merchant: ["가맹점명"], date: ["승인일", "승인일자"], time: ["승인시간"], amount: ["승인금액", "합계금액"],
+               acct: ["비용계정"], memo: ["적요"], status: ["처리상태"], cancel: ["승인취소여부"] };
+let current = { header: [], raw: [], rows: [] };
+
+function fmtDate(v) {
+  if (v instanceof Date) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}`;
+  const s = String(v || "").trim(); const m = s.match(/(\d{4})[-./]?(\d{1,2})[-./]?(\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : s;
+}
+function fmtTime(v) {
+  if (v instanceof Date) return `${String(v.getHours()).padStart(2, "0")}:${String(v.getMinutes()).padStart(2, "0")}`;
+  if (typeof v === "number" && v < 1) { const mins = Math.round(v * 1440); return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`; }
+  const s = String(v || ""); const m = s.match(/(\d{1,2}):(\d{2})/); return m ? `${m[1].padStart(2, "0")}:${m[2]}` : s;
+}
+const num = v => typeof v === "number" ? v : +String(v || "0").replace(/[^\d.-]/g, "") || 0;
+
+function ingest(aoa) {
+  const hi = aoa.findIndex(r => r.some(c => String(c).trim() === "가맹점명"));
+  if (hi < 0) { toast("제목줄(가맹점명 등)을 찾지 못했어요. 제목줄을 포함해서 넣어 주세요."); return; }
+  const header = aoa[hi].map(c => String(c ?? "").trim());
+  const idx = {}; for (const [k, names] of Object.entries(COLS)) idx[k] = header.findIndex(h => names.includes(h));
+  const raw = aoa.slice(hi + 1).filter(r => r.some(c => c !== "" && c != null));
+  const all = raw.map((r, i) => ({
+    i, merchant: String(r[idx.merchant] ?? ""), date: fmtDate(r[idx.date]), time: fmtTime(r[idx.time]),
+    amount: num(r[idx.amount]), acct: idx.acct >= 0 ? String(r[idx.acct] ?? "").trim() : "",
+    memo: idx.memo >= 0 ? String(r[idx.memo] ?? "").trim() : "",
+    done: idx.status >= 0 ? String(r[idx.status]).trim() === "처리" : false,
+  }));
+  const history = all.filter(r => r.acct && r.done !== false && r.acct !== "");
+  rebuild(history);
+  const todo = all.filter(r => !r.acct);
+  todo.forEach(r => r.sug = suggest(r));
+  markSpecial(todo);
+  current = { header, raw, idx, rows: todo };
+  render();
+}
+
+// ---------- 화면 ----------
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function render() {
+  const rows = current.rows;
+  document.getElementById("result").classList.remove("hidden");
+  const c = { ok: 0, mid: 0, no: 0, skip: 0 }; rows.forEach(r => c[r.sug.level]++);
+  document.getElementById("summary").innerHTML =
+    `<b>입력할 건 ${rows.length}건</b>
+     <span class="pill p-ok">확실 ${c.ok}</span><span class="pill p-mid">확인 필요 ${c.mid}</span>
+     <span class="pill p-no">처음 보는 가맹점 ${c.no}</span><span class="pill p-skip">입력 불필요 ${c.skip}</span>
+     <span class="spacer"></span>
+     <button id="copyBtn" class="primary">적요·계정 복사 (영림원 붙여넣기용)</button>
+     <button id="xlsxBtn">엑셀로 내려받기</button>`;
+  if (!rows.length) { document.getElementById("rows").innerHTML = `<tr><td colspan="8" class="why">비용계정이 비어 있는 건이 없습니다. 모두 처리된 내역이에요.</td></tr>`; }
+  else document.getElementById("rows").innerHTML = rows.map((r, n) => `
+    <tr class="${r.sug.level}" data-n="${n}">
+      <td>${n + 1}</td><td>${esc(r.date)}</td><td>${esc(r.time)}</td>
+      <td class="merchant">${esc(r.merchant)}</td><td class="num">${r.amount.toLocaleString()}</td>
+      <td><select ${r.sug.level === "skip" ? "disabled" : ""}>
+        <option value="">— 선택 —</option>
+        ${ACCOUNTS.concat(r.sug.acct && !ACCOUNTS.includes(r.sug.acct) ? [r.sug.acct] : [])
+          .map(a => `<option ${a === r.sug.acct ? "selected" : ""}>${esc(a)}</option>`).join("")}
+      </select></td>
+      <td><input class="memo" value="${esc(r.sug.memo)}" ${r.sug.level === "skip" ? "disabled" : ""}></td>
+      <td class="why">${esc(r.sug.why)}</td>
+    </tr>`).join("");
+
+  document.querySelectorAll("#rows tr[data-n]").forEach(tr => {
+    const r = rows[+tr.dataset.n];
+    const onChange = () => {
+      r.sug.acct = tr.querySelector("select").value; r.sug.memo = tr.querySelector("input").value;
+      if (r.sug.acct && r.sug.memo) {
+        saveUserRule(merchantKey(r.merchant), r.sug.acct, r.sug.memo);
+        r.sug.level = "ok"; r.sug.why = "직접 확인함 · 다음부터 자동 적용"; tr.className = "ok";
+        tr.querySelector(".why").textContent = r.sug.why; renderLearnInfo();
+      }
+    };
+    tr.querySelector("select").addEventListener("change", onChange);
+    tr.querySelector("input").addEventListener("change", onChange);
+  });
+  document.getElementById("copyBtn").onclick = copyTsv;
+  document.getElementById("xlsxBtn").onclick = downloadXlsx;
+}
+
+function copyTsv() {
+  const rows = current.rows;
+  const empty = rows.filter(r => r.sug.level !== "skip" && (!r.sug.acct || !r.sug.memo)).length;
+  const tsv = rows.map(r => r.sug.level === "skip" ? "\t" : `${r.sug.acct}\t${r.sug.memo}`).join("\n");
+  navigator.clipboard.writeText(tsv).then(() =>
+    toast(empty ? `복사했어요. 단, ${empty}건은 아직 비어 있어요.` : `${rows.length}건 복사했어요. 영림원 첫 행의 비용계정 칸에 붙여넣으세요.`));
+}
+
+function downloadXlsx() {
+  const { header, raw, idx, rows } = current;
+  const out = raw.map(r => r.slice());
+  rows.forEach(r => {
+    if (r.sug.level === "skip") return;
+    if (idx.acct >= 0) out[r.i][idx.acct] = r.sug.acct;
+    if (idx.memo >= 0) out[r.i][idx.memo] = r.sug.memo;
+  });
+  let h = header.slice();
+  if (idx.acct < 0 || idx.memo < 0) { // 열이 없으면 끝에 추가
+    h = h.concat(["비용계정(추천)", "적요(추천)"]);
+    rows.forEach(r => out[r.i].push(r.sug.acct, r.sug.memo));
+  }
+  const ws = XLSX.utils.aoa_to_sheet([h].concat(out));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+  XLSX.writeFile(wb, "법카_적요매칭.xlsx");
+}
+
+function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3500); }
+
+// ---------- 이벤트 ----------
+function readFile(f) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    const wb = XLSX.read(e.target.result, { type: "array", cellDates: true });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    ingest(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "" }));
+  };
+  reader.readAsArrayBuffer(f);
+}
+const drop = document.getElementById("drop"), file = document.getElementById("file");
+drop.onclick = () => file.click();
+file.onchange = () => file.files[0] && readFile(file.files[0]);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && readFile(e.dataTransfer.files[0]); };
+document.getElementById("pasteBtn").onclick = () => {
+  const txt = document.getElementById("paste").value;
+  ingest(txt.split(/\r?\n/).map(l => l.split("\t")));
+};
+document.getElementById("resetBtn").onclick = () => {
+  if (confirm("내가 저장한 규칙을 모두 지울까요?")) { localStorage.removeItem(STORE_KEY); renderLearnInfo(); toast("초기화했어요."); }
+};
+rebuild([]);
+</script>
+</body>
+</html>
